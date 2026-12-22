@@ -542,3 +542,64 @@ test('graph: Ctrl+Enter does not blur a graph editor', () => {
   assert.equal(h.state.results.length, 1);
   assert.equal(h.state.results[0].data.nodes[0].label, 'Start');
 });
+
+function graphWithSelectedEdge(h) {
+  vm.runInContext(`
+    currentState.data.edges = [{ from: 'n1', to: 'n2', label: 'calls' }];
+    graphSelectEdge(0);
+    renderGraphEdges = () => {};
+  `, h.context);
+}
+
+for (const [method, key] of [
+  ['keyboard', 'Delete'],
+  ['keyboard', 'Backspace'],
+  ['direct', 'Delete'],
+]) {
+  test(`graph: ${method} add-node followed by ${key} removes the new node, not the previous edge`, () => {
+    const h = createHarness('graph');
+    graphWithSelectedEdge(h);
+    if (method === 'keyboard') {
+      assert.equal(h.dispatchKey('a').defaultPrevented, true);
+    } else {
+      vm.runInContext('graphAddNode()', h.context);
+    }
+    const newId = vm.runInContext('currentState.data.nodes.at(-1).id', h.context);
+    assert.equal(vm.runInContext('graphState.selectedNodeId', h.context), newId);
+
+    // Commit the new label just as the contenteditable blur handler does.
+    const save = vm.runInContext('graphSaveNodeLabel', h.context);
+    const editor = {
+      textContent: 'New node',
+      blur() {
+        save(newId, this);
+        h.document.activeElement = { tagName: 'BODY', isContentEditable: false };
+      },
+    };
+    h.document.activeElement = editor;
+    let stopped = false;
+    vm.runInContext('graphLabelKey', h.context)({
+      key: 'Enter', target: editor, preventDefault() {},
+      stopPropagation() { stopped = true; },
+    });
+    assert.equal(stopped, true);
+    assert.equal(vm.runInContext('currentState.data.nodes.at(-1).label', h.context), 'New node');
+
+    assert.equal(h.dispatchKey(key).defaultPrevented, true);
+    assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(currentState.data.nodes.map(n => n.id))', h.context)),
+      ['n1', 'n2']);
+    assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(currentState.data.edges)', h.context)),
+      [{ from: 'n1', to: 'n2', label: 'calls' }]);
+    assert.equal(vm.runInContext('graphState.selectedEdge', h.context), null);
+  });
+}
+
+test('graph: explicitly selecting an edge after adding a node still deletes the edge', () => {
+  const h = createHarness('graph');
+  graphWithSelectedEdge(h);
+  vm.runInContext('graphAddNode(); graphSelectEdge(0);', h.context);
+  assert.equal(vm.runInContext('graphState.selectedNodeId', h.context), null);
+  assert.equal(h.dispatchKey('Delete').defaultPrevented, true);
+  assert.equal(vm.runInContext('currentState.data.nodes.length', h.context), 3);
+  assert.equal(vm.runInContext('currentState.data.edges.length', h.context), 0);
+});
